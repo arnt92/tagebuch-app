@@ -70,7 +70,7 @@ const Core = (() => {
       if (!m || !validId(m.id) || medIds.has(m.id) || !str(m.name, 120).trim()) continue;
       medIds.add(m.id);
       out.meds.push({
-        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120), complex: m.complex === true, parts: str(m.parts, 2000),
+        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120), complex: m.complex === true, parts: str(m.parts, 4000), per: str(m.per, 60),
         since: validDay(m.since) ? m.since : '', until: validDay(m.until) ? m.until : ''
       });
     }
@@ -117,7 +117,7 @@ const Core = (() => {
     const inside = i => at >= 0 && i >= at && i < end;
     const listed = all.filter(l => l.conf >= 70 && !STOP.test(l.text) && !PARTS.test(l.text) && amount(l.text) && /^[^\d]*[a-zäöü]{3,}/i.test(l.text));
     const text = all.map(l => l.text).join('\n');
-    const complex = /komplex|complex/i.test(text) || listed.length > 2 || listed.filter(l => inside(all.indexOf(l))).length > 1;
+    const complex = /komplex|complex|\d+\s+(?:vitamine|mineralstoffe|wirkstoffe)/i.test(text) || listed.length > 2 || listed.filter(l => inside(all.indexOf(l))).length > 1;
     const best = all.filter((l, i) => !inside(i) && l.conf >= 70 && (l.text.match(/[a-zäöüß]/gi) || []).length >= 4 && !NOT_NAME.test(l.text) &&
       !(at < 0 && listed.length > 2 && listed.includes(l))).reduce((a, l) => (!a || l.height > a.height * 1.05 ? l : a), null);
     let parts = [];
@@ -128,9 +128,19 @@ const Core = (() => {
       const found = new Set(all.filter(l => l.conf >= 80).map(l => amount(l.text)).filter(Boolean));
       dose = (best && best.conf >= 80 && amount(best.text)) || (found.size === 1 ? [...found][0] : '');
     }
+    // Mehrzeilige Namen: ähnlich große Zeilen direkt darunter gehören dazu („VITAMIN“ + „STACK“).
+    if (best && best.y0 != null && !amount(best.text)) {
+      let last = best;
+      for (const l of all) {
+        if (l === best || l.y0 == null || l.conf < 70 || NOT_NAME.test(l.text) || amount(l.text) || !/^[^\d]*[a-zäöü]{3}/i.test(l.text)) continue;
+        const mid = (l.x0 + l.x1) / 2, gap = l.y0 - last.y1;
+        if (l.height >= best.height * .6 && gap > -.2 * best.height && gap < best.height && mid > best.x0 && mid < best.x1) { best.text += ' ' + l.text; last = l; }
+      }
+    }
     const cut = best ? best.text.match(AMOUNT) : null;
     const name = best ? (cut ? best.text.replace(cut[0], '').replace(/[\s\d.,]+$/, '') : best.text).replace(/^[^a-z0-9äöü]+/i, '').trim() : '';
-    return { name: name.slice(0, 120), dose, parts: parts.join('\n').slice(0, 2000), complex, text,
+    const nice = name === name.toUpperCase() ? name.replace(/[A-ZÄÖÜ]{4,}/g, w => w[0] + w.slice(1).toLowerCase()) : name;
+    return { name: nice.slice(0, 120), dose, parts: parts.join('\n').slice(0, 2000), complex, text,
       score: all.filter(l => l.conf >= 70).reduce((n, l) => n + l.text.length * l.conf / 100, 0) };
   }
   /* Zwei Lesedurchgänge: der bessere zählt, widersprüchliche Dosen werden verworfen. */
@@ -139,6 +149,148 @@ const Core = (() => {
     const conflict = !!x.dose && !!y.dose && flat(x.dose) !== flat(y.dose);
     return { ...x, name: x.name || y.name, parts: x.parts || y.parts, complex: x.complex || y.complex,
       dose: conflict || x.complex || y.complex ? '' : x.dose || y.dose };
+  }
+
+  /* ---------- Zusammensetzung ---------- */
+  /* Gespeichert als Text, je Zeile „Name | Menge | NRV“. Ältere Zeilen ohne Striche bleiben lesbar. */
+  const partRows = parts => (parts || '').split('\n').map(s => s.trim()).filter(Boolean).map(s => {
+    if (s.includes('|')) { const [name, amt, nrv] = s.split('|').map(x => x.trim()); return { name, amount: amt || '', nrv: nrv || '' }; }
+    const a = amount(s);
+    return a && s.endsWith(a) ? { name: s.slice(0, -a.length).trim() || s, amount: s.length > a.length ? a : '', nrv: '' } : { name: s, amount: '', nrv: '' };
+  });
+  const partText = rows => rows.map(r => [r.name, r.amount, r.nrv].map(x => (x || '').replace(/[|\n]/g, ' ').trim()))
+    .filter(r => r.some(Boolean)).map(r => r.join(' | ')).join('\n');
+
+  /* Referenzmengen für 100 % NRV nach Verordnung (EU) Nr. 1169/2011, Anhang XIII. */
+  const REF = { 'Vitamin A': [800, 'µg'], 'Vitamin D': [5, 'µg'], 'Vitamin E': [12, 'mg'], 'Vitamin K': [75, 'µg'], 'Vitamin C': [80, 'mg'],
+    'Vitamin B1': [1.1, 'mg'], Thiamin: [1.1, 'mg'], 'Vitamin B2': [1.4, 'mg'], Riboflavin: [1.4, 'mg'], 'Vitamin B3': [16, 'mg'], Niacin: [16, 'mg'],
+    'Vitamin B5': [6, 'mg'], Pantothensäure: [6, 'mg'], 'Vitamin B6': [1.4, 'mg'], 'Vitamin B12': [2.5, 'µg'], Folsäure: [200, 'µg'], Biotin: [50, 'µg'],
+    Kalium: [2000, 'mg'], Chlorid: [800, 'mg'], Calcium: [800, 'mg'], Phosphor: [700, 'mg'], Magnesium: [375, 'mg'], Eisen: [14, 'mg'], Zink: [10, 'mg'],
+    Kupfer: [1, 'mg'], Mangan: [2, 'mg'], Fluorid: [3.5, 'mg'], Selen: [55, 'µg'], Chrom: [40, 'µg'], Molybdän: [50, 'µg'], Jod: [150, 'µg'] };
+  const PLAIN = Object.keys(REF).filter(k => !k.startsWith('Vitamin'));
+  /* Liefert die bekannten Nährstoffe einer Zeile mit Position des Namensendes. */
+  function nutrients(t) {
+    const hits = [];
+    for (const m of t.matchAll(/[vy]?itamin\s*([A-EK])\s?([0-9IlZY]{0,2})(?![a-zäöü])/gi)) {
+      const letter = m[1].toUpperCase(), digits = letter === 'B' ? m[2].replace(/[IlY]/g, '1').replace(/Z/g, '2') : '';
+      hits.push({ name: `Vitamin ${letter}${digits}`, end: m.index + m[0].length - (letter === 'B' ? 0 : m[2].length) });
+    }
+    for (const k of PLAIN) { const i = t.toLowerCase().indexOf(k.toLowerCase()); if (i >= 0) hits.push({ name: k, end: i + k.length }); }
+    return hits;
+  }
+  /* Wörter mit Position -> Zeilen; folgt auch leicht schiefen Zeilen von links nach rechts. */
+  function toRows(words) {
+    const rows = [];
+    for (const w of words.filter(x => x.conf >= 25 && /[a-z0-9äöüµ%]/i.test(x.text)).sort((a, b) => a.x0 - b.x0)) {
+      const h = w.y1 - w.y0, yc = (w.y0 + w.y1) / 2;
+      let hit = null, near = Infinity;
+      for (const r of rows) {
+        const d = Math.abs(yc - r.yc);
+        if (d < .55 * Math.max(h, r.h) && w.x0 > r.x1 - r.h * .9 && w.x0 > r.words[r.words.length - 1].x0 && d < near) { hit = r; near = d; }
+      }
+      if (hit) { hit.words.push(w); hit.x1 = w.x1; hit.yc = yc; hit.h = Math.max(h, hit.h * .8); }
+      else rows.push({ words: [w], x0: w.x0, x1: w.x1, yc, h, y: yc });
+    }
+    return rows;
+  }
+  const FUZZY = /(\d)\s*[.,]?\s*(?:[uμµyvpjfhıHU][gq9]|[jy][ıi]g)(?![a-zäöü])/g; // „µg“ wird oft als yg, vg oder ug gelesen
+  function readRow(row) {
+    const t = row.words.map(w => w.text).join(' ').replace(/[|¦‘’'"“”„;*{}\[\]]/g, ' ').replace(FUZZY, '$1 µg').replace(/(\d)\s*[.,]?\s*mg/g, '$1 mg').replace(/\s+/g, ' ').trim();
+    if (t.length > 70 || STOP.test(t)) return null;
+    const known = nutrients(t);
+    if (known.length > 1) return null;
+    let name, rest;
+    if (known.length) { name = known[0].name; rest = t.slice(known[0].end); }
+    else {
+      const m = t.match(/^[^a-zäöü]*([a-zäöü][a-zäöüß0-9 .,()\/-]*?[a-zäöü0-9)])\s+(\d+(?:[.,]\d+)?\s*(?:mg|µg|g|I\.?\s?E\.?|KBE)\b.*)$/i);
+      if (!m || (m[1].match(/[a-zäöüß]/gi) || []).length < 4 || /pro |portion|nrv|inhalt|netto/i.test(m[1])) return null;
+      name = m[1]; rest = m[2];
+    }
+    // Ohne Lookbehind, weil ältere Safari-Versionen das nicht verstehen und dann die ganze App nicht startet.
+    const nums = [...rest.matchAll(/(^|[^\d.,])(\d{1,4}(?:[.,]\d{1,3})?)(?!\d|[.,]\d)(?:\s*(mg|µg|g(?![a-z])|I\.?\s?E\.?|KBE))?(?:\s*(NE\b|RE\b|[aα]\s?-?\s?TE\b))?/g)]
+      .map(m => ({ raw: m[2], v: Number(m[2].replace(',', '.')), unit: m[3] || '', tail: (m[4] || '').replace(/^[aα]\s?-?\s?/, 'α-').replace(/\s/g, '') }));
+    if (!nums.length && !(known.length && t.length <= 25)) return null;
+    const last = nums[nums.length - 1];
+    const nrv = last && !last.unit && /^\d+$/.test(last.raw) ? last : null;
+    return { name, known: !!known.length, nums: nrv ? nums.slice(0, -1) : nums, nrv: nrv ? nrv.v : null, y: row.y, h: row.h, x0: row.x0, x1: row.x1 };
+  }
+  const tableRows = words => toRows(words).map(readRow).filter(Boolean);
+  /* Bereich der Tabelle für die vergrößerten Durchgänge. */
+  function tableBox(words) {
+    const rows = tableRows(words).filter(r => r.known || r.nums.some(n => n.unit));
+    if (rows.length < 2) return null;
+    const h = rows.map(r => r.h).sort((a, b) => a - b)[rows.length >> 1];
+    return { x0: Math.min(...rows.map(r => r.x0)) - 2 * h, x1: Math.max(...rows.map(r => r.x1)) + 3 * h,
+      y0: Math.min(...rows.map(r => r.y)) - 4 * h, y1: Math.max(...rows.map(r => r.y)) + 3 * h };
+  }
+  const top = list => {
+    const n = new Map();
+    list.forEach(x => n.set(x, (n.get(x) || 0) + 1));
+    return [...n].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+  };
+  /* Mehrere Lesedurchgänge -> eine Tabelle. Eine Menge wird nur übernommen, wenn sie zum %-NRV-Wert passt
+     oder in mindestens zwei Durchgängen gleich gelesen wurde. Sonst bleibt sie leer (sure: false). */
+  function readTable(passes) {
+    const groups = [];
+    passes.forEach((words, p) => tableRows(words).forEach(r => {
+      const g = groups.find(x => Math.abs(x.y - r.y) < .6 * Math.max(x.h, r.h) && !x.rows.some(o => o.p === p));
+      if (g) g.rows.push({ ...r, p }); else groups.push({ y: r.y, h: r.h, rows: [{ ...r, p }] });
+    }));
+    const out = [], unsure = [];
+    for (const g of groups.sort((a, b) => a.y - b.y)) {
+      const names = g.rows.some(r => r.known) ? g.rows.filter(r => r.known) : g.rows;
+      let best = null;
+      for (const name of new Set(names.map(r => r.name))) {
+        const votes = names.filter(r => r.name === name).length, ref = REF[name];
+        const nums = g.rows.flatMap(r => r.nums), nrvs = g.rows.map(r => r.nrv).filter(n => n != null);
+        let found = null;
+        if (ref) for (const a of nums) for (const n of nrvs) {
+          if (a.unit && a.unit !== ref[1]) continue;
+          if (Math.abs(a.v / ref[0] * 100 - n) > 1) continue;
+          const weight = nums.filter(x => x.raw === a.raw).length + nrvs.filter(x => x === n).length;
+          if (!found || weight > found.weight) found = { raw: a.raw, unit: ref[1], nrv: n, weight };
+        }
+        const score = votes + (found ? 10 : 0);
+        if (!best || score > best.score) best = { name, votes, found, nums, nrvs, score };
+      }
+      if (!best.found && best.votes < 2) {
+        unsure.push({ name: best.name, amount: '', nrv: '', sure: false, y: g.y });
+        continue;
+      }
+      const tail = raw => top(best.nums.filter(x => x.raw === raw && x.tail).map(x => x.tail))[0];
+      const put = (raw, unit) => [raw, unit, tail(raw)].filter(Boolean).join(' ');
+      let row;
+      if (best.found) row = { name: best.name, amount: put(best.found.raw, best.found.unit), nrv: String(best.found.nrv), sure: true };
+      else {
+        const [a, n] = top(best.nums.filter(x => x.unit).map(x => x.raw + '\n' + x.unit)), [v, m] = top(best.nrvs);
+        const clash = REF[best.name] && n > 1 && m > 1; // beides klar gelesen, passt aber nicht zusammen
+        row = { name: best.name, amount: n > 1 && !clash ? put(...a.split('\n')) : '', nrv: m > 1 && !clash ? String(v) : '', sure: n > 1 && !clash };
+      }
+      if (!out.some(r => r.name === row.name)) out.push({ ...row, y: g.y });
+    }
+    // Keine Zeile still verlieren: einmal gelesene Namen innerhalb der Tabelle und auffällige Lücken werden markiert.
+    const ys = out.map(r => r.y), gaps = ys.slice(1).map((y, i) => y - ys[i]).sort((a, b) => a - b), step = gaps[gaps.length >> 1] || 0;
+    for (const u of unsure) if (step && u.y > ys[0] - 1.5 * step && u.y < ys[ys.length - 1] + 1.5 * step && !out.some(r => r.name === u.name)) out.push(u);
+    out.sort((a, b) => a.y - b.y);
+    if (gaps.length > 2) for (let i = out.length - 1; i > 0; i--) {
+      const missing = Math.round((out[i].y - out[i - 1].y) / step) - 1;
+      if (missing > 0 && missing < 5) out.splice(i, 0, ...Array.from({ length: missing }, () => ({ name: '', amount: '', nrv: '', sure: false })));
+    }
+    const all = passes.map(w => toRows(w).map(r => r.words.map(x => x.text).join(' ')).join('\n')).join('\n');
+    const per = all.match(/\bpro\s+(portion\s*\([^)\n]{2,30}\)|(?:\d+\s+)?(?:kapseln?|tabletten?|tagesdosis|tagesportion|portion))/i);
+    return { rows: out.map(({ y, ...r }) => r), per: per ? per[1].replace(/\s+/g, ' ') : '' };
+  }
+  /* Zutatentext ohne Tabelle -> einzelne Einträge; Kommas in Klammern und Zahlen trennen nicht. */
+  function splitParts(text) {
+    const s = text.replace(/-\n(?=[a-zäöü])/g, '').replace(/\n/g, ' '), items = [];
+    let depth = 0, cur = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '(') depth++;
+      if (c === ')' && depth) depth--;
+      if (c === ',' && !depth && !/\d/.test(s[i + 1] || '')) { items.push(cur); cur = ''; } else cur += c;
+    }
+    return [...items, cur].map(x => x.trim().replace(/\.$/, '')).filter(x => /[a-zäöü]{3}/i.test(x)).slice(0, 60);
   }
 
   /* ---------- Verschlüsselung ---------- */
@@ -280,5 +432,5 @@ const Core = (() => {
     };
   }
 
-  return { defaults, iso, parse, addDays, validDay, clean, merge, filled, valueOf, stats, encrypt, decrypt, sync, parsePackage, agree, Pdf };
+  return { defaults, iso, parse, addDays, validDay, clean, merge, filled, valueOf, stats, encrypt, decrypt, sync, parsePackage, agree, partRows, partText, readTable, tableBox, splitParts, Pdf };
 })();

@@ -167,25 +167,45 @@
   /* ---------- Medikamente ---------- */
   const medNow = (m, d = today()) => !m.until || m.until >= d;
   const medInfo = m => [m.complex && 'Komplex', m.dose, m.when].filter(Boolean).join(', ');
-  const partList = m => (m.parts || '').split('\n').map(s => s.trim()).filter(Boolean).join(', ');
+  const partList = m => Core.partRows(m.parts).map(r => [r.name, r.amount, r.nrv && `(${r.nrv} % NRV)`].filter(Boolean).join(' ')).join(', ');
   const medTime = m => [m.since && `seit ${fmt(m.since)}`, m.until && `bis ${fmt(m.until)}`].filter(Boolean).join(', ');
+  const compRow = (r = {}) => `<div class="comp ${r.sure === false ? 'check-me' : ''}"><input data-c="name" value="${esc(r.name || '')}" maxlength="80" aria-label="Inhaltsstoff" autocomplete="off">
+    <input data-c="amount" value="${esc(r.amount || '')}" maxlength="40" aria-label="Menge" autocomplete="off" ${r.sure === false ? 'placeholder="prüfen"' : ''}>
+    <input data-c="nrv" value="${esc(r.nrv || '')}" maxlength="8" inputmode="numeric" aria-label="Prozent NRV" autocomplete="off">
+    <button type="button" data-act="comp-del" aria-label="Zeile entfernen">×</button></div>`;
+  const compRead = form => Core.partText([...form.querySelectorAll('#comp .comp')].map(d =>
+    Object.fromEntries([...d.querySelectorAll('input')].map(i => [i.dataset.c, i.value])))).slice(0, 4000);
+  /* Tabelle im Stil der Packungsrückseite. */
+  function compTable(m) {
+    const rows = Core.partRows(m.parts), nrv = rows.some(r => r.nrv);
+    return rows.length ? `<details class="pack" data-open="c-${esc(m.id)}" ${local.open['c-' + m.id] ? 'open' : ''}><summary>Zusammensetzung (${rows.length})</summary><table>
+      <thead><tr><th scope="col"><span class="sr">Inhaltsstoff</span></th><th scope="col">${m.per ? 'pro ' + esc(m.per) : 'Menge'}</th>${nrv ? '<th scope="col">% NRV*</th>' : ''}</tr></thead>
+      <tbody>${rows.map(r => `<tr><th scope="row">${esc(r.name)}</th><td>${esc(r.amount)}</td>${nrv ? `<td>${esc(r.nrv)}</td>` : ''}</tr>`).join('')}</tbody></table>
+      ${nrv ? '<p>*Prozentsatz der Nährstoffbezugswerte</p>' : ''}</details>` : '';
+  }
   function medForm(m) {
     return `<form class="card" data-form="med">
-      <button type="button" class="btn" data-act="photo">Packung fotografieren</button><input type="file" id="photo" accept="image/*" hidden>
-      <p class="soft" id="photo-info" role="status">Füllt leere Felder aus. Für Inhaltsstoffe fotografiere auch die Rückseite. Das Foto bleibt auf deinem Gerät und wird nicht gespeichert.</p>
+      <div class="photos"><button type="button" class="btn" data-photo="front">Vorderseite fotografieren<small>Name und Dosis</small></button>
+        <button type="button" class="btn" data-photo="back">Rückseite fotografieren<small>Zusammensetzung</small></button></div>
+      <input type="file" id="photo" accept="image/*" hidden>
+      <p class="soft" id="photo-info" role="status">Halte die Packung gerade und möglichst groß ins Bild. Das Foto bleibt auf deinem Gerät und wird nicht gespeichert.</p>
       <label>Name<input name="name" maxlength="120" required value="${esc(m.name)}" autocomplete="off"></label>
       <label class="check"><input type="checkbox" name="complex" ${m.complex ? 'checked' : ''}>Komplex (mehrere Wirkstoffe)</label>
       <label>Dosis<input name="dose" maxlength="80" placeholder="z. B. 50 mg" value="${esc(m.dose)}" autocomplete="off"></label>
       <label>Einnahme<input name="when" maxlength="120" placeholder="z. B. morgens und abends" value="${esc(m.when)}" autocomplete="off"></label>
-      <label>Inhaltsstoffe (freiwillig)<textarea name="parts" maxlength="2000">${esc(m.parts || '')}</textarea></label>
+      <fieldset><legend>Zusammensetzung (freiwillig)</legend>
+        <label>Angaben pro<input name="per" maxlength="60" placeholder="z. B. Portion (1 Kapsel)" value="${esc(m.per || '')}" autocomplete="off"></label>
+        <div class="comp head-row" aria-hidden="true"><span>Inhaltsstoff</span><span>Menge</span><span>% NRV</span></div>
+        <div id="comp">${Core.partRows(m.parts).map(r => compRow(r)).join('')}</div>
+        <button type="button" class="btn" data-act="comp-add">Zeile hinzufügen</button></fieldset>
       <div class="two"><label>Seit<input type="date" name="since" value="${m.since}"></label><label>Bis (falls beendet)<input type="date" name="until" value="${m.until}"></label></div>
       <button class="btn main">Speichern</button><button type="button" class="btn" data-act="med-cancel">Abbrechen</button>
       ${m.id ? '<button type="button" class="btn warn" data-act="med-delete">Löschen</button>' : ''}</form>`;
   }
   function viewMedis() {
     const list = (title, arr) => arr.length ? `<h2>${title}</h2><div class="card">${arr.map(m => `<div class="row"><div><strong>${esc(m.name)}</strong><br>
-      ${medInfo(m) ? esc(medInfo(m)) + '<br>' : ''}${m.parts ? `<span class="soft">Inhaltsstoffe: ${esc(partList(m))}</span><br>` : ''}<span class="soft">${medTime(m)}</span></div><button class="btn" data-med="${esc(m.id)}" aria-label="${esc(m.name)} ändern">Ändern</button></div>`).join('')}</div>` : '';
-    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', parts: '', complex: false, since: today(), until: '' } : state.meds.find(m => m.id === editMed);
+      ${medInfo(m) ? esc(medInfo(m)) + '<br>' : ''}<span class="soft">${medTime(m)}</span></div><button class="btn" data-med="${esc(m.id)}" aria-label="${esc(m.name)} ändern">Ändern</button>${compTable(m)}</div>`).join('')}</div>` : '';
+    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', parts: '', per: '', complex: false, since: today(), until: '' } : state.meds.find(m => m.id === editMed);
     if (editing) return `<h1>${editing.id ? 'Medikament ändern' : 'Neues Medikament'}</h1>
       ${editing.id ? '<p class="soft">Neue Dosis? Trage hier ein Enddatum ein und lege das Medikament mit der neuen Dosis neu an. So bleibt der Verlauf erhalten.</p>' : ''}${medForm(editing)}`;
     return `<h1>Medikamente</h1><p class="soft">Deine Liste erscheint auch im Arztbericht.</p>
@@ -195,7 +215,7 @@
   }
 
   /* ---------- Texterkennung, läuft vollständig auf dem Gerät ---------- */
-  let ocrLib;
+  let ocrLib, photoSide = 'front';
   function loadOcr() {
     return ocrLib || (ocrLib = new Promise((ok, fail) => {
       const s = document.createElement('script');
@@ -204,52 +224,104 @@
       document.head.append(s);
     }));
   }
-  async function toCanvas(file) {
+  async function openImage(file) {
     const url = URL.createObjectURL(file), img = new Image();
     try {
       await new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail(new Error('bild')); img.src = url; });
-      const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
-      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      return c;
+      return img;
     } finally { URL.revokeObjectURL(url); }
   }
-  async function readPhoto(file, form) {
-    const btn = $('[data-act=photo]', form), info = $('#photo-info', form), label = btn.textContent;
-    let worker, over = false, failed = '';
-    btn.disabled = true; btn.textContent = 'Wird vorbereitet …';
+  /* Ausschnitt zeichnen. invert: Farben umkehren (helle Schrift auf dunkler Packung).
+     local: Schrift gegen ihre Umgebung freistellen; sign bestimmt helle (-1) oder dunkle (1) Schrift. */
+  function draw(img, box, k, mode) {
+    const c = document.createElement('canvas');
+    c.width = Math.round((box.x1 - box.x0) * k); c.height = Math.round((box.y1 - box.y0) * k);
+    const x = c.getContext('2d', { willReadFrequently: true }), W = c.width, H = c.height;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(img, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, 0, 0, W, H);
+    if (mode === 'plain') return c;
+    const d = x.getImageData(0, 0, W, H), p = d.data, g = new Float32Array(W * H);
+    let mean = 0;
+    for (let i = 0; i < g.length; i++) { g[i] = .3 * p[4 * i] + .59 * p[4 * i + 1] + .11 * p[4 * i + 2]; mean += g[i] / g.length; }
+    const set = (i, v) => { p[4 * i] = p[4 * i + 1] = p[4 * i + 2] = v; };
+    if (mode === 'invert') for (let i = 0; i < g.length; i++) set(i, 255 - g[i]);
+    else {
+      const sign = mean < 128 ? -1 : 1, r = Math.max(12, Math.round(H / 40)), w1 = W + 1, sum = new Float64Array(w1 * (H + 1));
+      for (let y = 0; y < H; y++) { let s = 0; for (let a = 0; a < W; a++) { s += g[y * W + a]; sum[(y + 1) * w1 + a + 1] = sum[y * w1 + a + 1] + s; } }
+      for (let y = 0; y < H; y++) for (let a = 0; a < W; a++) {
+        const l = Math.max(0, a - r), e = Math.min(W, a + r + 1), t = Math.max(0, y - r), b = Math.min(H, y + r + 1);
+        const m = (sum[b * w1 + e] - sum[t * w1 + e] - sum[b * w1 + l] + sum[t * w1 + l]) / ((e - l) * (b - t));
+        set(y * W + a, Math.max(0, Math.min(255, 255 + ((g[y * W + a] - m) * sign + 6) * 5)));
+      }
+    }
+    x.putImageData(d, 0, 0);
+    return c;
+  }
+  const linesOf = data => (data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).filter(l => l.words.length);
+  async function readPhoto(file, form, side) {
+    const btns = [...form.querySelectorAll('[data-photo]')], info = $('#photo-info', form);
+    let worker, over = false, failed = '', step = 0;
+    const steps = side === 'front' ? 2 : 5, say = p => { info.textContent = `Liest die ${side === 'front' ? 'Vorderseite' : 'Rückseite'} … ${Math.min(99, Math.round((step + p) / steps * 100))} %`; };
+    btns.forEach(b => { b.disabled = true; });
+    info.textContent = 'Wird vorbereitet …';
     try {
-      const canvas = await toCanvas(file);
+      const img = await openImage(file);
       await loadOcr();
       const base = new URL('ocr/', location.href).href;
       const start = Tesseract.createWorker('deu', 1, {
         workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1),
         workerBlobURL: false, cacheMethod: 'none', errorHandler: e => { failed = String(e); },
-        logger: m => { if (m.status === 'recognizing text') btn.textContent = `Liest Text … ${Math.round(m.progress * 100)} %`; }
+        logger: m => { if (m.status === 'recognizing text' && !over) say(m.progress); }
       });
       let timer;
-      const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('zeit')), 120000); });
+      const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('zeit')), 180000); });
       start.then(w => { if (over) w.terminate(); else worker = w; }, () => {});
-      const work = start.then(async w => { 
-        const pass = async rotateAuto => {
-          const { data } = await w.recognize(canvas, { rotateAuto }, { blocks: true, text: false });
-          return Core.parsePackage((data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).filter(l => l.words.length).map(l => ({
-            text: l.text, conf: l.confidence, height: Math.max(...l.words.map(x => x.bbox.y1 - x.bbox.y0)) })));
+      const full = { x0: 0, y0: 0, x1: img.naturalWidth, y1: img.naturalHeight };
+      const work = start.then(async w => {
+        const read = async (box, k, mode, psm, rotateAuto = false) => {
+          const c = draw(img, box, k, mode);
+          await w.setParameters({ tessedit_pageseg_mode: psm });
+          const { data } = await w.recognize(c, { rotateAuto }, { blocks: true, text: false });
+          c.width = c.height = 0; step++;
+          return data;
         };
-        await w.setParameters({ tessedit_pageseg_mode: '3' });
-        return Core.agree(await pass(true), await pass(false));
+        const k = Math.min(1, 2400 / Math.max(full.x1, full.y1));
+        const pack = data => Core.parsePackage(linesOf(data).map(l => ({ text: l.text, conf: l.confidence, ...l.bbox,
+          height: Math.max(...l.words.map(x => x.bbox.y1 - x.bbox.y0)) })));
+        if (side === 'front') return Core.agree(pack(await read(full, k, 'plain', '3', true)), pack(await read(full, k, 'invert', '3', true)));
+        // Rückseite: erst die Tabelle suchen, dann nur diesen Ausschnitt mehrfach vergrößert lesen.
+        const wordsOf = (data, box, z) => linesOf(data).flatMap(l => l.words).map(x => ({ text: x.text, conf: x.confidence,
+          x0: x.bbox.x0 / z + box.x0, x1: x.bbox.x1 / z + box.x0, y0: x.bbox.y0 / z + box.y0, y1: x.bbox.y1 / z + box.y0 }));
+        let first, words, box;
+        for (const mode of ['invert', 'plain']) {
+          const data = await read(full, k, mode, '11'), got = wordsOf(data, full, k), b = Core.tableBox(got);
+          if (!first || pack(data).score > pack(first).score) first = data;
+          if (b) { words = got; box = b; break; }
+        }
+        if (!box) return { ...pack(first), rows: null };
+        box = { x0: Math.max(0, box.x0), y0: Math.max(0, box.y0), x1: Math.min(full.x1, box.x1), y1: Math.min(full.y1, box.y1) };
+        const z = Math.min(3, 1800 / Math.max(box.x1 - box.x0, box.y1 - box.y0)), passes = [words];
+        for (const [mode, psm] of [['local', '6'], ['local', '11'], ['invert', '6'], ['plain', '11']]) passes.push(wordsOf(await read(box, z, mode, psm), box, z));
+        return { ...Core.readTable(passes), text: pack(first).text, complex: true };
       });
       const got = await Promise.race([work, limit]).finally(() => clearTimeout(timer));
-      canvas.width = canvas.height = 0;
       if (!form.isConnected) return;
-      const done = [];
-      for (const [key, title] of [['name', 'Name'], ['dose', 'Dosis'], ['parts', 'Inhaltsstoffe']]) {
-        const el = form.elements[key];
-        if (key === 'dose' && form.elements.complex.checked) continue;
-        if (got[key] && !el.value.trim()) { el.value = got[key].slice(0, el.maxLength); done.push(title); }
+      const el = form.elements, done = [];
+      if (side === 'front') {
+        if (got.name && (!el.name.value.trim() || (el.name.value.trim() !== got.name && confirm(`Name „${el.name.value.trim().slice(0, 60)}“ durch „${got.name}“ ersetzen?`)))) { el.name.value = got.name; done.push('Name'); }
+        if (got.dose && !el.dose.value.trim() && !el.complex.checked) { el.dose.value = got.dose; done.push('Dosis'); }
+      } else {
+        const rows = got.rows && got.rows.length ? got.rows : Core.splitParts(got.parts || '').flatMap(t => Core.partRows(t));
+        if (rows.length && (!compRead(form) || confirm('Die vorhandene Zusammensetzung ersetzen?'))) {
+          $('#comp', form).innerHTML = rows.map(compRow).join('');
+          done.push(`${rows.length} ${rows.length === 1 ? 'Inhaltsstoff' : 'Inhaltsstoffe'}`);
+          el.per.value = got.per || '';
+          got.complex = rows.length > 1;
+        } else got.complex = false;
       }
-      if (got.complex && !form.elements.complex.checked) { form.elements.complex.checked = true; done.push('Komplex'); }
-      info.textContent = done.length ? `Vorgeschlagen: ${done.join(', ')}. Bitte vergleiche alles mit der Packung, besonders Zahlen und Einheiten, bevor du speicherst.`
+      if (got.complex && !el.complex.checked) { el.complex.checked = true; done.push('Komplex'); }
+      const open = form.querySelectorAll('.check-me').length;
+      info.textContent = done.length ? `Erkannt: ${done.join(', ')}. ${side === 'back' && open ? `${open} ${open === 1 ? 'Zeile war' : 'Zeilen waren'} nicht sicher lesbar und ${open === 1 ? 'ist' : 'sind'} markiert. ` : ''}Bitte vergleiche alles mit der Packung, besonders Zahlen und Einheiten.${side === 'back' ? ' Prüfe auch, ob alle Zeilen da sind.' : ''}`
         : 'Nichts Neues erkannt. Fotografiere die Packung gerade, nah und bei gutem Licht, oder trage es selbst ein.';
       let raw = $('#photo-text', form);
       if (got.text) {
@@ -264,7 +336,7 @@
     } finally {
       over = true;
       if (worker) worker.terminate();
-      btn.disabled = false; btn.textContent = label;
+      btns.forEach(b => { b.disabled = false; });
     }
   }
 
@@ -383,7 +455,7 @@
     h2('Medikamente im Zeitraum');
     if (!meds.length) { y += 14; ink(); p.text('Keine eingetragen.', L, y); }
     for (const m of meds) {
-      const lines = p.wrap([m.name, medInfo(m), medTime(m), m.parts && `Inhaltsstoffe: ${partList(m)}`].filter(Boolean).join(', '), W);
+      const lines = p.wrap([m.name, medInfo(m), medTime(m), m.parts && `Zusammensetzung${m.per ? ' pro ' + m.per : ''}: ${partList(m)}`].filter(Boolean).join(', '), W);
       need(lines.length * 13 + 4); y += 2; ink();
       for (const t of lines) { y += 13; p.text(t, L, y); }
     }
@@ -430,7 +502,8 @@
     backup,
     csv() { deliver(`Symptomtagebuch-${today()}.csv`, 'text/csv', csv()); },
     restore() { $('#file').click(); },
-    photo() { $('#photo').click(); },
+    'comp-add'() { $('#comp').insertAdjacentHTML('beforeend', compRow()); $('#comp .comp:last-child input').focus(); },
+    'comp-del'(b) { b.closest('.comp').remove(); },
     sync() { const p = sync(); render(); return p; },
     'cloud-off'() {
       if (!confirm('Verbindung zu GitHub trennen? Die Einträge bleiben hier und auf GitHub erhalten.')) return;
@@ -453,8 +526,9 @@
       });
     }
     else if (d.range) { range = Number(d.range); render(); }
+    else if (d.photo) { photoSide = d.photo; $('#photo').click(); }
     else if (d.med) { editMed = d.med; render(true); }
-    else if (d.act) actions[d.act]();
+    else if (d.act) actions[d.act](b);
   });
 
   document.addEventListener('input', e => {
@@ -470,7 +544,7 @@
     if (t.id === 'pulse' && (t.validity.badInput || (t.value && !t.validity.valid))) {
       t.value = entry(day).pulse ?? ''; toast('Bitte gib einen Puls zwischen 20 und 250 ein.');
     }
-    if (t.id === 'photo' && t.files[0]) { readPhoto(t.files[0], t.form); t.value = ''; }
+    if (t.id === 'photo' && t.files[0]) { readPhoto(t.files[0], t.form, photoSide); t.value = ''; }
     if (t.id === 'r-from') report.from = t.value;
     if (t.id === 'r-to') report.to = t.value;
     if (t.id === 'r-notes') { local.noNotes = !t.checked; saveLocal(); }
@@ -505,7 +579,7 @@
     if (kind === 'med') {
       if (!v.name.trim()) return toast('Bitte gib einen Namen ein.');
       if (v.since && v.until && v.until < v.since) return toast('Das Ende liegt vor dem Beginn.');
-      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), complex: v.complex === 'on', parts: v.parts.trim(), since: v.since, until: v.until };
+      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), complex: v.complex === 'on', parts: compRead(f), per: v.per.trim(), since: v.since, until: v.until };
       const i = state.meds.findIndex(x => x.id === m.id);
       if (i < 0) state.meds.push(m); else state.meds[i] = m;
       editMed = null; saveMeds(); render(true);

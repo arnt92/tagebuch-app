@@ -52,6 +52,12 @@
 
   /* ---------- Abgleich ---------- */
   const typing = () => !!document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  /* Aktualisiert die Ansicht nur, wenn dabei keine angefangene Eingabe verloren geht. */
+  function refresh() {
+    const started = [...document.querySelectorAll('#view form')].some(f => [...f.elements].some(x =>
+      x.tagName !== 'BUTTON' && x.type !== 'file' && (x.type === 'checkbox' ? x.checked !== x.defaultChecked : x.value !== x.defaultValue)));
+    if (!typing() && !editMed && !started) render();
+  }
   async function sync() {
     if (!local.cloud || syncing) return;
     syncing = true; dirty = false; clearTimeout(syncTimer);
@@ -62,7 +68,7 @@
       syncError = ''; local.syncedAt = Date.now(); saveLocal();
     } catch (e) { syncError = e.message; }
     syncing = false;
-    if (!typing()) render();
+    refresh();
     // Während des Abgleichs kam etwas dazu: gleich nachreichen.
     if (dirty && !syncError) sync();
   }
@@ -161,27 +167,105 @@
   /* ---------- Medikamente ---------- */
   const medNow = (m, d = today()) => !m.until || m.until >= d;
   const medInfo = m => [m.complex && 'Komplex', m.dose, m.when].filter(Boolean).join(', ');
+  const partList = m => (m.parts || '').split('\n').map(s => s.trim()).filter(Boolean).join(', ');
   const medTime = m => [m.since && `seit ${fmt(m.since)}`, m.until && `bis ${fmt(m.until)}`].filter(Boolean).join(', ');
   function medForm(m) {
     return `<form class="card" data-form="med">
+      <button type="button" class="btn" data-act="photo">Packung fotografieren</button><input type="file" id="photo" accept="image/*" hidden>
+      <p class="soft" id="photo-info" role="status">Füllt leere Felder aus. Für Inhaltsstoffe fotografiere auch die Rückseite. Das Foto bleibt auf deinem Gerät und wird nicht gespeichert.</p>
       <label>Name<input name="name" maxlength="120" required value="${esc(m.name)}" autocomplete="off"></label>
       <label class="check"><input type="checkbox" name="complex" ${m.complex ? 'checked' : ''}>Komplex (mehrere Wirkstoffe)</label>
       <label>Dosis<input name="dose" maxlength="80" placeholder="z. B. 50 mg" value="${esc(m.dose)}" autocomplete="off"></label>
       <label>Einnahme<input name="when" maxlength="120" placeholder="z. B. morgens und abends" value="${esc(m.when)}" autocomplete="off"></label>
+      <label>Inhaltsstoffe (freiwillig)<textarea name="parts" maxlength="2000">${esc(m.parts || '')}</textarea></label>
       <div class="two"><label>Seit<input type="date" name="since" value="${m.since}"></label><label>Bis (falls beendet)<input type="date" name="until" value="${m.until}"></label></div>
       <button class="btn main">Speichern</button><button type="button" class="btn" data-act="med-cancel">Abbrechen</button>
       ${m.id ? '<button type="button" class="btn warn" data-act="med-delete">Löschen</button>' : ''}</form>`;
   }
   function viewMedis() {
     const list = (title, arr) => arr.length ? `<h2>${title}</h2><div class="card">${arr.map(m => `<div class="row"><div><strong>${esc(m.name)}</strong><br>
-      ${medInfo(m) ? esc(medInfo(m)) + '<br>' : ''}<span class="soft">${medTime(m)}</span></div><button class="btn" data-med="${esc(m.id)}" aria-label="${esc(m.name)} ändern">Ändern</button></div>`).join('')}</div>` : '';
-    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', complex: false, since: today(), until: '' } : state.meds.find(m => m.id === editMed);
+      ${medInfo(m) ? esc(medInfo(m)) + '<br>' : ''}${m.parts ? `<span class="soft">Inhaltsstoffe: ${esc(partList(m))}</span><br>` : ''}<span class="soft">${medTime(m)}</span></div><button class="btn" data-med="${esc(m.id)}" aria-label="${esc(m.name)} ändern">Ändern</button></div>`).join('')}</div>` : '';
+    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', parts: '', complex: false, since: today(), until: '' } : state.meds.find(m => m.id === editMed);
     if (editing) return `<h1>${editing.id ? 'Medikament ändern' : 'Neues Medikament'}</h1>
       ${editing.id ? '<p class="soft">Neue Dosis? Trage hier ein Enddatum ein und lege das Medikament mit der neuen Dosis neu an. So bleibt der Verlauf erhalten.</p>' : ''}${medForm(editing)}`;
     return `<h1>Medikamente</h1><p class="soft">Deine Liste erscheint auch im Arztbericht.</p>
       <button class="btn main" data-act="med-new">Medikament hinzufügen</button>
       ${state.meds.length ? '' : '<div class="card">Noch keine Medikamente eingetragen.</div>'}
       ${list('Aktuell', state.meds.filter(m => medNow(m)))}${list('Beendet', state.meds.filter(m => !medNow(m)))}`;
+  }
+
+  /* ---------- Texterkennung, läuft vollständig auf dem Gerät ---------- */
+  let ocrLib;
+  function loadOcr() {
+    return ocrLib || (ocrLib = new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = 'ocr/tesseract.min.js'; s.onload = ok;
+      s.onerror = () => { ocrLib = null; s.remove(); fail(new Error('laden')); };
+      document.head.append(s);
+    }));
+  }
+  async function toCanvas(file) {
+    const url = URL.createObjectURL(file), img = new Image();
+    try {
+      await new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail(new Error('bild')); img.src = url; });
+      const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  async function readPhoto(file, form) {
+    const btn = $('[data-act=photo]', form), info = $('#photo-info', form), label = btn.textContent;
+    let worker, over = false, failed = '';
+    btn.disabled = true; btn.textContent = 'Wird vorbereitet …';
+    try {
+      const canvas = await toCanvas(file);
+      await loadOcr();
+      const base = new URL('ocr/', location.href).href;
+      const start = Tesseract.createWorker('deu', 1, {
+        workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1),
+        workerBlobURL: false, cacheMethod: 'none', errorHandler: e => { failed = String(e); },
+        logger: m => { if (m.status === 'recognizing text') btn.textContent = `Liest Text … ${Math.round(m.progress * 100)} %`; }
+      });
+      let timer;
+      const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('zeit')), 120000); });
+      start.then(w => { if (over) w.terminate(); else worker = w; }, () => {});
+      const work = start.then(async w => { 
+        const pass = async rotateAuto => {
+          const { data } = await w.recognize(canvas, { rotateAuto }, { blocks: true, text: false });
+          return Core.parsePackage((data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).filter(l => l.words.length).map(l => ({
+            text: l.text, conf: l.confidence, height: Math.max(...l.words.map(x => x.bbox.y1 - x.bbox.y0)) })));
+        };
+        await w.setParameters({ tessedit_pageseg_mode: '3' });
+        return Core.agree(await pass(true), await pass(false));
+      });
+      const got = await Promise.race([work, limit]).finally(() => clearTimeout(timer));
+      canvas.width = canvas.height = 0;
+      if (!form.isConnected) return;
+      const done = [];
+      for (const [key, title] of [['name', 'Name'], ['dose', 'Dosis'], ['parts', 'Inhaltsstoffe']]) {
+        const el = form.elements[key];
+        if (key === 'dose' && form.elements.complex.checked) continue;
+        if (got[key] && !el.value.trim()) { el.value = got[key].slice(0, el.maxLength); done.push(title); }
+      }
+      if (got.complex && !form.elements.complex.checked) { form.elements.complex.checked = true; done.push('Komplex'); }
+      info.textContent = done.length ? `Vorgeschlagen: ${done.join(', ')}. Bitte vergleiche alles mit der Packung, besonders Zahlen und Einheiten, bevor du speicherst.`
+        : 'Nichts Neues erkannt. Fotografiere die Packung gerade, nah und bei gutem Licht, oder trage es selbst ein.';
+      let raw = $('#photo-text', form);
+      if (got.text) {
+        if (!raw) { raw = document.createElement('details'); raw.id = 'photo-text'; raw.innerHTML = '<summary>Erkannter Text</summary><p class="soft raw"></p>'; info.after(raw); }
+        $('.raw', raw).textContent = got.text;
+      }
+    } catch (e) {
+      console.error(e, failed);
+      info.textContent = e.message === 'bild' ? 'Dieses Bild kann nicht gelesen werden.'
+        : e.message === 'zeit' ? 'Das hat zu lange gedauert. Versuche es noch einmal oder trage es selbst ein.'
+        : 'Die Texterkennung konnte nicht starten. Beim ersten Mal brauchst du Internet. Du kannst alles auch selbst eintragen.';
+    } finally {
+      over = true;
+      if (worker) worker.terminate();
+      btn.disabled = false; btn.textContent = label;
+    }
   }
 
   /* ---------- Mehr ---------- */
@@ -299,7 +383,7 @@
     h2('Medikamente im Zeitraum');
     if (!meds.length) { y += 14; ink(); p.text('Keine eingetragen.', L, y); }
     for (const m of meds) {
-      const lines = p.wrap([m.name, medInfo(m), medTime(m)].filter(Boolean).join(', '), W);
+      const lines = p.wrap([m.name, medInfo(m), medTime(m), m.parts && `Inhaltsstoffe: ${partList(m)}`].filter(Boolean).join(', '), W);
       need(lines.length * 13 + 4); y += 2; ink();
       for (const t of lines) { y += 13; p.text(t, L, y); }
     }
@@ -346,6 +430,7 @@
     backup,
     csv() { deliver(`Symptomtagebuch-${today()}.csv`, 'text/csv', csv()); },
     restore() { $('#file').click(); },
+    photo() { $('#photo').click(); },
     sync() { const p = sync(); render(); return p; },
     'cloud-off'() {
       if (!confirm('Verbindung zu GitHub trennen? Die Einträge bleiben hier und auf GitHub erhalten.')) return;
@@ -385,6 +470,7 @@
     if (t.id === 'pulse' && (t.validity.badInput || (t.value && !t.validity.valid))) {
       t.value = entry(day).pulse ?? ''; toast('Bitte gib einen Puls zwischen 20 und 250 ein.');
     }
+    if (t.id === 'photo' && t.files[0]) { readPhoto(t.files[0], t.form); t.value = ''; }
     if (t.id === 'r-from') report.from = t.value;
     if (t.id === 'r-to') report.to = t.value;
     if (t.id === 'r-notes') { local.noNotes = !t.checked; saveLocal(); }
@@ -419,7 +505,7 @@
     if (kind === 'med') {
       if (!v.name.trim()) return toast('Bitte gib einen Namen ein.');
       if (v.since && v.until && v.until < v.since) return toast('Das Ende liegt vor dem Beginn.');
-      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), complex: v.complex === 'on', since: v.since, until: v.until };
+      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), complex: v.complex === 'on', parts: v.parts.trim(), since: v.since, until: v.until };
       const i = state.meds.findIndex(x => x.id === m.id);
       if (i < 0) state.meds.push(m); else state.meds[i] = m;
       editMed = null; saveMeds(); render(true);
@@ -452,7 +538,7 @@
       if (day === lastToday) day = t;
       if (report.to === lastToday) report = { from: Core.addDays(t, -29), to: t };
       lastToday = t;
-      if (!typing()) render();
+      refresh();
     }
     sync();
   });
@@ -460,7 +546,7 @@
   addEventListener('storage', e => {
     if (e.key !== KEY || !e.newValue) return;
     try { state = Core.merge(state, Core.clean(JSON.parse(e.newValue))); } catch { return; }
-    if (!typing()) render();
+    refresh();
   });
 
   render();

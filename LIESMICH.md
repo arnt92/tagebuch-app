@@ -18,4 +18,6 @@ Das Repository für die Daten muss ein anderes sein als das für die App. Sicher
 - `style.css`: Gestaltung
 - `sw.js`: Offline-Nutzung. Kommt eine Datei hinzu, hier in `FILES` eintragen.
 
-Es gibt keine fremden Bibliotheken und keinen Bauschritt.
+- `ocr/`: Texterkennung Tesseract.js 7.0.0 mit deutschem Sprachmodell (Apache-2.0). Sie läuft auf dem Gerät, Fotos werden nicht hochgeladen. Bei einem Update den Namen `OCR` in `sw.js` hochzählen.
+
+Es gibt keinen Bauschritt.

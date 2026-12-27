@@ -70,7 +70,7 @@ const Core = (() => {
       if (!m || !validId(m.id) || medIds.has(m.id) || !str(m.name, 120).trim()) continue;
       medIds.add(m.id);
       out.meds.push({
-        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120), complex: m.complex === true,
+        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120), complex: m.complex === true, parts: str(m.parts, 2000),
         since: validDay(m.since) ? m.since : '', until: validDay(m.until) ? m.until : ''
       });
     }
@@ -94,6 +94,51 @@ const Core = (() => {
       .map(d => valueOf(state.days[d], id)).filter(x => x != null);
     if (!v.length) return null;
     return { n: v.length, avg: v.reduce((x, y) => x + y, 0) / v.length, min: Math.min(...v), max: Math.max(...v) };
+  }
+
+  /* ---------- Packungstext auswerten ---------- */
+  const UNIT = '(?:mg|µg|μg|ug|mcg|g|ml|I\\.?\\s?E\\.?|IU|%)';
+  const AMOUNT = new RegExp(`\\d+(?:[.,]\\d+)*\\s?${UNIT}(?:\\s?/\\s?(?:\\d+\\s?)?(?:ml|g|Tablette|Kapsel))?(?![a-zäöü])`, 'i');
+  const NOT_NAME = /tablette|kapsel|dragee|tropfen|lösung|salbe|creme|filmtab|stück|\bst\b|packung|wirkstoff|zutaten|inhaltsstoff|zusammensetzung|enthält|anwendung|einnehmen|einnahme|verzehr|apotheke|pzn|ch\.?-?b|verwendbar|haltbar|gmbh|\bag\b|pharma|kinder|nahrungsergänzung|arzneimittel|mindestens|täglich|zum |zur /i;
+  const PARTS = /^.*?(?:wirkstoffe?|zutaten|inhaltsstoffe?|zusammensetzung|enthält|enthalten)\b[^:]{0,40}:?\s*/i;
+  const STOP = /verzehr|einnahme|einnehmen|anwendung|hinweis|aufbewahr|lagern|haltbar|verwendbar|hersteller|gmbh|apotheke|packungsbeilage|pzn|ch\.?-?b|unzugänglich|nahrungsergänzung|^\d+\s*(?:film|hart|weich)?(?:tablette|kapsel|stück)/i;
+  /* Eine Mengenangabe zählt nur, wenn sie vollständig aussieht: „00 mg“ ist ein abgeschnittenes „400 mg“. */
+  const amount = t => {
+    const m = t.match(AMOUNT);
+    return m && !/^0(?![.,]\d*[1-9])/.test(m[0]) && !/(?:^|\s)\d[\d.,]*\s*$/.test(t.slice(0, m.index)) ? m[0] : '';
+  };
+  /* Zeilen mit Schrifthöhe -> Vorschläge. Im Zweifel bleibt ein Feld leer; Einnahmezeiten werden nie geraten. */
+  function parsePackage(lines) {
+    const all = lines.map(l => ({ ...l, text: l.text.replace(/[|_~«»©®™*]+/g, ' ').replace(/\s+/g, ' ').replace(/(\d\s?)[uμ]g\b/g, '$1µg').trim() }))
+      .filter(l => l.text && l.conf >= 40);
+    const at = all.findIndex(l => PARTS.test(l.text) && !STOP.test(l.text));
+    let end = at < 0 ? -1 : at + 1;
+    while (at >= 0 && end < all.length && end < at + 30 && !STOP.test(all[end].text)) end++;
+    const inside = i => at >= 0 && i >= at && i < end;
+    const listed = all.filter(l => l.conf >= 70 && !STOP.test(l.text) && !PARTS.test(l.text) && amount(l.text) && /^[^\d]*[a-zäöü]{3,}/i.test(l.text));
+    const text = all.map(l => l.text).join('\n');
+    const complex = /komplex|complex/i.test(text) || listed.length > 2 || listed.filter(l => inside(all.indexOf(l))).length > 1;
+    const best = all.filter((l, i) => !inside(i) && l.conf >= 70 && (l.text.match(/[a-zäöüß]/gi) || []).length >= 4 && !NOT_NAME.test(l.text) &&
+      !(at < 0 && listed.length > 2 && listed.includes(l))).reduce((a, l) => (!a || l.height > a.height * 1.05 ? l : a), null);
+    let parts = [];
+    if (at >= 0) parts = [all[at].text.replace(PARTS, ''), ...all.slice(at + 1, end).filter(l => l.conf >= 60).map(l => l.text)].filter(Boolean);
+    else if (listed.length > 2) parts = listed.filter(l => l !== best).map(l => l.text);
+    let dose = '';
+    if (!complex) {
+      const found = new Set(all.filter(l => l.conf >= 80).map(l => amount(l.text)).filter(Boolean));
+      dose = (best && best.conf >= 80 && amount(best.text)) || (found.size === 1 ? [...found][0] : '');
+    }
+    const cut = best ? best.text.match(AMOUNT) : null;
+    const name = best ? (cut ? best.text.replace(cut[0], '').replace(/[\s\d.,]+$/, '') : best.text).replace(/^[^a-z0-9äöü]+/i, '').trim() : '';
+    return { name: name.slice(0, 120), dose, parts: parts.join('\n').slice(0, 2000), complex, text,
+      score: all.filter(l => l.conf >= 70).reduce((n, l) => n + l.text.length * l.conf / 100, 0) };
+  }
+  /* Zwei Lesedurchgänge: der bessere zählt, widersprüchliche Dosen werden verworfen. */
+  function agree(a, b) {
+    const [x, y] = a.score >= b.score ? [a, b] : [b, a], flat = t => t.replace(/\s/g, '').toLowerCase();
+    const conflict = !!x.dose && !!y.dose && flat(x.dose) !== flat(y.dose);
+    return { ...x, name: x.name || y.name, parts: x.parts || y.parts, complex: x.complex || y.complex,
+      dose: conflict || x.complex || y.complex ? '' : x.dose || y.dose };
   }
 
   /* ---------- Verschlüsselung ---------- */
@@ -235,5 +280,5 @@ const Core = (() => {
     };
   }
 
-  return { defaults, iso, parse, addDays, validDay, clean, merge, filled, valueOf, stats, encrypt, decrypt, sync, Pdf };
+  return { defaults, iso, parse, addDays, validDay, clean, merge, filled, valueOf, stats, encrypt, decrypt, sync, parsePackage, agree, Pdf };
 })();

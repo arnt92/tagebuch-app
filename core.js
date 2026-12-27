@@ -70,7 +70,7 @@ const Core = (() => {
       if (!m || !validId(m.id) || medIds.has(m.id) || !str(m.name, 120).trim()) continue;
       medIds.add(m.id);
       out.meds.push({
-        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120),
+        id: m.id, name: str(m.name, 120), dose: str(m.dose, 80), when: str(m.when, 120), complex: m.complex === true,
         since: validDay(m.since) ? m.since : '', until: validDay(m.until) ? m.until : ''
       });
     }

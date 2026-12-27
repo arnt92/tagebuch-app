@@ -160,11 +160,12 @@
 
   /* ---------- Medikamente ---------- */
   const medNow = (m, d = today()) => !m.until || m.until >= d;
-  const medInfo = m => [m.dose, m.when].filter(Boolean).join(', ');
+  const medInfo = m => [m.complex && 'Komplex', m.dose, m.when].filter(Boolean).join(', ');
   const medTime = m => [m.since && `seit ${fmt(m.since)}`, m.until && `bis ${fmt(m.until)}`].filter(Boolean).join(', ');
   function medForm(m) {
     return `<form class="card" data-form="med">
       <label>Name<input name="name" maxlength="120" required value="${esc(m.name)}" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" name="complex" ${m.complex ? 'checked' : ''}>Komplex (mehrere Wirkstoffe)</label>
       <label>Dosis<input name="dose" maxlength="80" placeholder="z. B. 50 mg" value="${esc(m.dose)}" autocomplete="off"></label>
       <label>Einnahme<input name="when" maxlength="120" placeholder="z. B. morgens und abends" value="${esc(m.when)}" autocomplete="off"></label>
       <div class="two"><label>Seit<input type="date" name="since" value="${m.since}"></label><label>Bis (falls beendet)<input type="date" name="until" value="${m.until}"></label></div>
@@ -174,7 +175,7 @@
   function viewMedis() {
     const list = (title, arr) => arr.length ? `<h2>${title}</h2><div class="card">${arr.map(m => `<div class="row"><div><strong>${esc(m.name)}</strong><br>
       ${medInfo(m) ? esc(medInfo(m)) + '<br>' : ''}<span class="soft">${medTime(m)}</span></div><button class="btn" data-med="${esc(m.id)}" aria-label="${esc(m.name)} ändern">Ändern</button></div>`).join('')}</div>` : '';
-    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', since: today(), until: '' } : state.meds.find(m => m.id === editMed);
+    const editing = editMed === 'new' ? { id: '', name: '', dose: '', when: '', complex: false, since: today(), until: '' } : state.meds.find(m => m.id === editMed);
     if (editing) return `<h1>${editing.id ? 'Medikament ändern' : 'Neues Medikament'}</h1>
       ${editing.id ? '<p class="soft">Neue Dosis? Trage hier ein Enddatum ein und lege das Medikament mit der neuen Dosis neu an. So bleibt der Verlauf erhalten.</p>' : ''}${medForm(editing)}`;
     return `<h1>Medikamente</h1><p class="soft">Deine Liste erscheint auch im Arztbericht.</p>
@@ -418,7 +419,7 @@
     if (kind === 'med') {
       if (!v.name.trim()) return toast('Bitte gib einen Namen ein.');
       if (v.since && v.until && v.until < v.since) return toast('Das Ende liegt vor dem Beginn.');
-      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), since: v.since, until: v.until };
+      const m = { id: editMed === 'new' ? newId() : editMed, name: v.name.trim(), dose: v.dose.trim(), when: v.when.trim(), complex: v.complex === 'on', since: v.since, until: v.until };
       const i = state.meds.findIndex(x => x.id === m.id);
       if (i < 0) state.meds.push(m); else state.meds[i] = m;
       editMed = null; saveMeds(); render(true);

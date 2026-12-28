@@ -57,7 +57,8 @@ und ehrlich dazuschreiben, was nicht geprüft wurde.
 
 - Einträge, Verlauf, Medikamente mit Erfassung per Foto, PDF-Bericht, Sicherung und verschlüsselter Abgleich
   sind vorhanden.
-- Codespace mit Claude Code und Codex ist eingerichtet (`.devcontainer/`).
+- Codespace mit Claude Code und Codex ist vorbereitet (`.devcontainer/`). Claude lässt Codeänderungen von Codex
+  prüfen (Ablauf in `CLAUDE.md`).
 
 ## Offene Punkte
 
